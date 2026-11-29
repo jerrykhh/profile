@@ -1,15 +1,15 @@
 ---
-slug: aws-elemental-at-viutv
-title: "AWS Elemental at ViuTV: how VOD and live actually move"
-description: "How ViuTV’s in-house stream stack uses S3, MediaConvert, MediaConnect, MediaLive, MediaPackage, MediaTailor, NLB, and CloudFront for VOD and live delivery."
+slug: aws-elemental-vod-and-live
+title: "AWS Elemental for VOD and live: how the pipes actually move"
+description: "A personal walkthrough of a streaming stack that uses S3, MediaConvert, MediaConnect, MediaLive, MediaPackage, MediaTailor, NLB, and CloudFront for VOD and live delivery."
 date: "2026-11-29"
 tags: [AWS, MediaConvert, MediaLive, MediaPackage, CloudFront, Streaming]
-cover: "/blog/aws-elemental-at-viutv/vod-pipeline.png"
+cover: "/blog/aws-elemental-vod-and-live/vod-pipeline.png"
 ---
 
-ViuTV ships two different video problems through one AWS Elemental family. VOD is a file that must become an ABR HLS package and a catalogue record. Live is a contribution signal that must stay up, fail over across AZs, and leave the edge as HLS or DASH with optional server-side ads.
+Streaming platforms ship two different video problems through one AWS Elemental family. VOD is a file that must become an ABR HLS package and a catalogue record. Live is a contribution signal that must stay up, fail over across AZs, and leave the edge as HLS or DASH with optional server-side ads.
 
-This post is an explanation of that split. It follows the real wiring in the in-house stream Terraform and the VOD trigger Lambda. It skips account IDs, webhook URLs, and office IPs.
+This post is an explanation of that split from work I have done on in-house stream Terraform and a VOD trigger Lambda. It skips account IDs, webhook URLs, and office IPs.
 
 ## The shape of the stack
 
@@ -21,7 +21,7 @@ Think of three layers.
 
 VOD and live share the edge on purpose. Players keep one hostname family. Ops keep one WAF, one TLS cert path, and one place to watch 4xx and 5xx.
 
-<img src="/blog/aws-elemental-at-viutv/vod-pipeline.png" alt="VOD pipeline from product warehouse upload through MediaConvert to CloudFront" class="rounded"/>
+<img src="/blog/aws-elemental-vod-and-live/vod-pipeline.png" alt="VOD pipeline from product warehouse upload through MediaConvert to CloudFront" class="rounded"/>
 
 ## VOD: warehouse file to playable product
 
@@ -79,7 +79,7 @@ Audio is AAC stereo on each rendition. Acceleration stays off. The queue and IAM
 
 ### After segments exist
 
-When MediaConvert finishes, HLS lives under `public/vod/{productId}/`. That prefix is on the same bucket CloudFront uses as its default S3 origin for the in-house stream distribution.
+When MediaConvert finishes, HLS lives under `public/vod/{productId}/`. That prefix is on the same bucket CloudFront uses as its default S3 origin for the stream distribution.
 
 An in-house DB pipeline then publishes or updates the video record so catalogue, EPG, and players can resolve the product. This post does not invent that publisher’s internals. From the platform’s point of view the contract is simple: segments under the product prefix, then metadata that points players at the CloudFront URL for that package.
 
@@ -100,7 +100,7 @@ If convert or caption copy fails, the Lambda sends a Slack failure notice with s
 
 Live has no “upload finished” moment. The pipe must stay warm, absorb AZ loss, and keep manifests updating.
 
-<img src="/blog/aws-elemental-at-viutv/live-pipeline.png" alt="Live pipeline from SRT contribution through NLB, MediaConnect, MediaLive, MediaPackage, and CloudFront" class="rounded"/>
+<img src="/blog/aws-elemental-vod-and-live/live-pipeline.png" alt="Live pipeline from SRT contribution through NLB, MediaConnect, MediaLive, MediaPackage, and CloudFront" class="rounded"/>
 
 ### Contribution and multi-AZ ingest
 
@@ -153,7 +153,7 @@ Origin Shield is enabled in `ap-southeast-1` on the MediaPackage and MediaTailor
 
 ### MediaTailor SSAI
 
-A MediaTailor config named for in-house live linear ad insertion sits in front of the plain HLS and DASH MediaPackage URLs. Configuration aliases carry:
+A MediaTailor config for live linear ad insertion sits in front of the plain HLS and DASH MediaPackage URLs. Configuration aliases carry:
 
 - `channelAdUnit` per channel id
 - `videoSource` keys for plain HLS and plain MPD per channel
@@ -218,6 +218,6 @@ If you are changing the system, change one contract at a time: upload path, prod
 
 ## Closing
 
-ViuTV’s Elemental setup is two pipelines with a shared edge. VOD is S3 event to MediaConvert to public prefix to catalogue. Live is SRT to multi-AZ NLB to MediaConnect to MediaLive to MediaPackage to CloudFront, with MediaTailor when ads must stitch at the edge.
+The Elemental setup is two pipelines with a shared edge. VOD is S3 event to MediaConvert to public prefix to catalogue. Live is SRT to multi-AZ NLB to MediaConnect to MediaLive to MediaPackage to CloudFront, with MediaTailor when ads must stitch at the edge.
 
 Once you see that split, the Terraform modules read as two ingest contracts that share one CDN.
