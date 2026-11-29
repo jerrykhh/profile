@@ -1,22 +1,22 @@
 ---
 slug: aws-elemental-vod-and-live
 title: "AWS Elemental for VOD and live: how the pipes actually move"
-description: "A personal walkthrough of a streaming stack that uses S3, MediaConvert, MediaConnect, MediaLive, MediaPackage, MediaTailor, NLB, and CloudFront for VOD and live delivery."
+description: "How a production streaming service wires S3, MediaConvert, MediaConnect, MediaLive, MediaPackage, MediaTailor, NLB, and CloudFront for VOD and live — including DRM and dual HLS/DASH packaging."
 date: "2026-11-29"
-tags: [AWS, MediaConvert, MediaLive, MediaPackage, CloudFront, Streaming]
+tags: [AWS, MediaConvert, MediaLive, MediaPackage, CloudFront, Streaming, DRM, HLS, DASH]
 cover: "/blog/aws-elemental-vod-and-live/vod-pipeline.png"
 ---
 
-Streaming platforms ship two different video problems through one AWS Elemental family. VOD is a file that must become an ABR HLS package and a catalogue record. Live is a contribution signal that must stay up, fail over across AZs, and leave the edge as HLS or DASH with optional server-side ads.
+A production streaming service ships two different video problems through one AWS Elemental family. VOD is a file that must become an ABR package, a catalogue record, and (when rights require it) a DRM-protected asset that still plays on every target device. Live is a contribution signal that must stay up, fail over across AZs, and leave the edge as HLS or DASH with optional server-side ads and the same DRM contract.
 
-This post is an explanation of that split from work I have done on in-house stream Terraform and a VOD trigger Lambda. It skips account IDs, webhook URLs, and office IPs.
+This post explains that split as it runs in production: in-house stream Terraform, a VOD trigger Lambda, packaging choices for iOS versus everything else, and the DRM key lifecycle that outlives a single encode job. It skips account IDs, webhook URLs, SPEKE secrets, and office IPs.
 
 ## The shape of the stack
 
 Think of three layers.
 
 1. **Ingest.** Files land in S3 for VOD. Contribution arrives as SRT on a multi-AZ Network Load Balancer for live.
-2. **Transform.** MediaConvert builds VOD ladders. MediaConnect plus MediaLive plus MediaPackage build live ladders.
+2. **Transform.** MediaConvert builds VOD ladders (and optional encryption). MediaConnect plus MediaLive plus MediaPackage build live ladders and endpoints.
 3. **Edge.** One CloudFront distribution fronts the S3 origin for packaged VOD and the MediaPackage and MediaTailor origins for live.
 
 VOD and live share the edge on purpose. Players keep one hostname family. Ops keep one WAF, one TLS cert path, and one place to watch 4xx and 5xx.
@@ -29,9 +29,10 @@ VOD and live share the edge on purpose. Players keep one hostname family. Ops ke
 
 A warehouse export is not a product. The platform needs:
 
-- HLS segments under a stable product key
+- ABR segments under a stable product key (HLS today; DASH when non-Apple clients need it)
 - optional captions beside that key
 - a database record the apps can resolve
+- when rights demand it, encryption that a license server can still unlock years later
 
 MediaConvert does the packaging. An S3 event starts the work. A later in-house publish path updates the video record once segments exist.
 
@@ -76,6 +77,8 @@ The named outputs are:
 | `_270p360k25fps` | 480×270 | 0.36 Mbps |
 
 Audio is AAC stereo on each rendition. Acceleration stays off. The queue and IAM role sit in `ap-southeast-1`.
+
+That HLS-only job is the baseline path. Dual HLS and DASH packaging, and when to add it, is covered in [HLS and DASH](#hls-and-dash-one-title-two-packages).
 
 ### After segments exist
 
@@ -139,7 +142,7 @@ Destination is MediaPackage, not a direct HLS push to S3.
 
 MediaPackage exposes HLS and DASH endpoints per channel. Segment duration is 2 seconds. HLS uses SCTE-35 enhanced ad markers and audio rendition groups. DASH uses a full manifest layout with a short update period.
 
-A long startover window keeps recent live available for catch-up style playback without a separate VOD convert. DRM hooks exist in the module but stay optional in the live config this post describes.
+A long startover window keeps recent live available for catch-up style playback without a separate VOD convert. DRM is optional on a given channel but wired through the same MediaPackage SPEKE path described in [DRM](#drm-protecting-what-you-already-packaged).
 
 ### CloudFront behaviors
 
@@ -172,6 +175,90 @@ That matters for event channels that should not burn MediaLive hours overnight. 
 
 Each channel gets SNS topics and CloudWatch alarms on CloudFront 4xx rates for HLS and DASH origin endpoints. Alarm and OK actions fan into email endpoints that land in Slack. The threshold is a few percent over a multi-period window so a brief blip does not page anyone.
 
+## HLS and DASH: one title, two packages
+
+Apple devices and Safari expect HLS. Most other phones, browsers, and connected TVs are happier with DASH, especially once Widevine or PlayReady enters the picture. A production catalogue cannot pretend one packaging format covers every client.
+
+<img src="/blog/aws-elemental-vod-and-live/packaging-hls-dash.png" alt="Dual HLS and DASH packaging from one encode into CloudFront with platform-specific client selection" class="rounded"/>
+
+### What each format is for
+
+| Client family | Preferred package | Typical DRM |
+| --- | --- | --- |
+| iOS, iPadOS, tvOS, Safari | HLS | FairPlay Streaming |
+| Android, Chrome, many CTVs | DASH | Widevine |
+| Xbox / Windows / some CTVs | DASH (or Smooth) | PlayReady |
+
+HLS alone is enough for an Apple-first surface. The moment Android apps, smart TVs, or browser players become first-class, the service needs a DASH path with matching ABR rungs and the same catalogue product id.
+
+Live already solves this at MediaPackage: one MediaLive encode feeds both HLS and DASH endpoints. VOD is where the gap shows up if MediaConvert only writes an HLS group.
+
+### How to serve both
+
+Three patterns show up in Elemental stacks. Pick one contract and keep the catalogue honest about it.
+
+1. **Dual MediaConvert output groups.** One job writes HLS under `public/vod/{productId}/hls/` and DASH (or CMAF + DASH manifest) under `public/vod/{productId}/dash/`. Same ladder shape, two packages, two CloudFront URLs on the video record.
+2. **CMAF shared segments with dual manifests.** MediaConvert or MediaPackage VOD emits CMAF fragments once, then HLS and DASH playlists reference the same media. Fewer bytes on disk; encryption and playlist settings still have to satisfy both FairPlay and Widevine/PlayReady.
+3. **Live-style packager for VOD.** Push or harvest packaged VOD into MediaPackage (or MediaPackage VOD) so HLS and DASH endpoints share the same operational model as live. Useful when DRM and SSAI should look identical for live and on-demand.
+
+Client selection stays in the app or player SDK: resolve the product, read the platform, request the matching URL. Do not ask CloudFront to sniff User-Agent and rewrite packages. That hides failures and makes A/B debugging painful.
+
+### What breaks if you skip dual packaging
+
+An HLS-only VOD library forces non-Apple clients onto less reliable HLS implementations, or forces a second full re-encode later. Dual packaging at ingest costs more MediaConvert minutes up front and avoids a catalogue migration when Android traffic becomes real.
+
+## DRM: protecting what you already packaged
+
+Clear segments on a public CloudFront prefix are fine for free or lightly protected titles. Licensed catalogue, premium windows, and studio deals need encryption at package time and a license path at play time.
+
+<img src="/blog/aws-elemental-vod-and-live/drm-speke.png" alt="SPEKE key exchange between MediaConvert or MediaPackage, a key provider, and a player requesting Widevine FairPlay or PlayReady licenses" class="rounded"/>
+
+### Why DRM is needed
+
+Without DRM, anyone who can fetch a manifest can keep the segments. Rights holders treat that as redistribution risk. DRM also gives the service revocation, device limits, and offline rules that a signed URL alone cannot express. The encode pipeline encrypts; the license server decides whether *this* session may decrypt.
+
+### How Elemental talks to DRM systems
+
+AWS Elemental does not run Widevine, FairPlay, or PlayReady itself. It speaks **SPEKE** (Secure Packager and Encoder Key Exchange) to a key provider you operate or buy.
+
+- **MediaConvert** requests keys over SPEKE when a VOD job enables encryption, then writes encrypted HLS/DASH (or CMAF) plus the signaling each DRM system needs in the playlist or PSSH boxes.
+- **MediaPackage** does the same for live (and for VOD endpoints when that path is used): SPEKE at package time, encrypted endpoints on the edge.
+- A single SPEKE (often v2) endpoint can return **multi-DRM** material so one package set carries **Widevine**, **FairPlay**, and **PlayReady** key material under distinct key IDs where required.
+
+Operationally the stack needs:
+
+- a SPEKE HTTPS endpoint the encoder/packager can reach
+- IAM and network rules that only MediaConvert/MediaPackage may call it
+- player SDKs that request licenses from the same DRM vendor (or your license proxy) using the key IDs embedded in the package
+- catalogue fields for DRM mode, key system hints, and license endpoint selection per platform
+
+### Contingency: keys stop working for older VOD
+
+Encrypted VOD is a long-lived object graph. Segments on S3 keep referring to the key IDs written at package time. Years later, playback fails when the license path can no longer mint a key for those IDs.
+
+Common causes:
+
+- the DRM vendor rotates or retires key material
+- a SPEKE/provider migration changes key ID namespaces
+- license policies or contracts expire for a window of titles
+- you delete or lose the key archive that maps content id → key id
+
+What that means in production:
+
+- **Manifests still 200.** CloudFront looks healthy. Players fail at license acquisition or decrypt.
+- **New encodes may work while the catalogue library does not.** Only titles packaged against the current key space play.
+- **Re-uploading the mezzanine is the recovery path** unless you can restore the old keys. Ops re-run MediaConvert with the live SPEKE config, write a new package prefix (or overwrite with a versioned layout), update catalogue URLs and DRM metadata, then invalidate or wait out CloudFront TTLs.
+
+How to reduce blast radius before it happens:
+
+1. Treat key IDs as durable catalogue data. Persist content id, key ids, DRM system, SPEKE provider, and package path.
+2. Prefer provider contracts that keep historical keys available for the life of the library, not only for new encodes.
+3. Version package prefixes (`…/v1/`, `…/v2/`) so a re-encrypt does not fight CDN caches of the old encrypted segments.
+4. Keep mezzanine (or a recoverable intermediate) long enough to re-package the whole DRM library if the vendor relationship ends.
+5. Smoke-test license acquisition on a sample of *old* product ids after every SPEKE or DRM vendor change — not only on a freshly encoded title.
+
+Live is kinder here: MediaPackage re-packages continuously, so a SPEKE cutover mostly affects the live edge going forward. VOD is where DRM debt accumulates on disk.
+
 ## Why this design holds up
 
 ### One edge, two ingest models
@@ -190,6 +277,10 @@ VOD and live ladders are close but not identical. Live keeps 50 fps on the top r
 
 VOD injects ESAM-driven SCTE-35 during convert. Live carries SCTE-35 through MediaLive and MediaPackage, then MediaTailor can stitch. The marker path is present even when a given title has no ads today.
 
+### Packaging and DRM are catalogue contracts
+
+HLS versus DASH is a client-routing problem. DRM is a key-lifecycle problem. Both belong in the video record next to the CloudFront URLs, not only in a Terraform module that ops forget after launch.
+
 ## How-to: follow a title through the pipes
 
 ### Trace a VOD product
@@ -197,9 +288,9 @@ VOD injects ESAM-driven SCTE-35 during convert. Live carries SCTE-35 through Med
 1. Confirm the warehouse object key is under `private/upload/` and contains the 15-digit product id.
 2. Confirm the object ends with `.ts` or `.srt`.
 3. Watch the VOD trigger logs for the MediaConvert `CreateJob` or the SRT copy.
-4. List `public/vod/{productId}/` for the HLS index and segments.
-5. Confirm the in-house publish path updated the video record.
-6. Fetch the CloudFront URL for that product and open the master playlist.
+4. List `public/vod/{productId}/` for the HLS index and segments (and the DASH prefix if dual packaging is on).
+5. Confirm the in-house publish path updated the video record, including package URLs and DRM fields when encryption is enabled.
+6. Fetch the CloudFront URL for that product and open the master playlist. If DRM is on, confirm a license request succeeds for an *existing* title, not only a newly packed one.
 
 ### Trace a live channel
 
@@ -208,16 +299,17 @@ VOD injects ESAM-driven SCTE-35 during convert. Live carries SCTE-35 through Med
 3. Confirm the MediaLive channel is running and attached to the Singapore inputs.
 4. Open the MediaPackage HLS or DASH endpoint through the CloudFront path pattern for that channel.
 5. If SSAI is required, start a MediaTailor session and confirm ad decisioning against the channel ad unit.
-6. If the channel should sleep outside a window, confirm EventBridge schedules are enabled and the cron matches `Asia/Hong_Kong`.
+6. If DRM is enabled, confirm SPEKE responses and a player license for both HLS (FairPlay) and DASH (Widevine/PlayReady) clients as required.
+7. If the channel should sleep outside a window, confirm EventBridge schedules are enabled and the cron matches `Asia/Hong_Kong`.
 
 ## What this is not
 
-This is not a tutorial that stands up the stack from an empty account. The Terraform modules already encode VPC, NLB, MediaConnect, MediaLive, MediaPackage, MediaTailor, CloudFront, IAM, SNS, and Scheduler. The VOD trigger already encodes the MediaConvert job shape.
+This is not a tutorial that stands up the stack from an empty account. The Terraform modules already encode VPC, NLB, MediaConnect, MediaLive, MediaPackage, MediaTailor, CloudFront, IAM, SNS, and Scheduler. The VOD trigger already encodes the MediaConvert job shape. DRM and dual packaging are production contracts on top of that wiring.
 
-If you are changing the system, change one contract at a time: upload path, product id regex, ladder, ingest port, or CloudFront path pattern. Those are the seams the code already treats as configuration.
+If you are changing the system, change one contract at a time: upload path, product id regex, ladder, ingest port, CloudFront path pattern, package format set, or SPEKE provider. Those are the seams the code already treats as configuration.
 
 ## Closing
 
-The Elemental setup is two pipelines with a shared edge. VOD is S3 event to MediaConvert to public prefix to catalogue. Live is SRT to multi-AZ NLB to MediaConnect to MediaLive to MediaPackage to CloudFront, with MediaTailor when ads must stitch at the edge.
+The Elemental setup is two pipelines with a shared edge. VOD is S3 event to MediaConvert to public prefix to catalogue. Live is SRT to multi-AZ NLB to MediaConnect to MediaLive to MediaPackage to CloudFront, with MediaTailor when ads must stitch at the edge. HLS and DASH cover the device split. SPEKE-backed multi-DRM covers the rights split — and forces you to plan for key survival on already-packaged VOD.
 
-Once you see that split, the Terraform modules read as two ingest contracts that share one CDN.
+Once you see those contracts, the Terraform modules read as two ingest paths that share one CDN and one set of packaging rules.
