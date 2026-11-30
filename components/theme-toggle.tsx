@@ -33,21 +33,11 @@ function applyTheme(dark: boolean, enableTransition: boolean) {
     return;
   }
 
+  // Prefer CSS token/orb transitions only. document.startViewTransition snapshots
+  // blend old+new at mid-opacity and wash the frost hero toward white.
   root.classList.add("theme-transition");
   // Ensure the transition rule is committed before the class swap paints.
   void root.offsetWidth;
-
-  const startViewTransition = document.startViewTransition?.bind(document);
-  if (startViewTransition) {
-    const transition = startViewTransition(() => {
-      commitTheme(dark);
-    });
-    void transition.finished.finally(() => {
-      root.classList.remove("theme-transition");
-    });
-    return;
-  }
-
   commitTheme(dark);
 }
 
@@ -93,8 +83,7 @@ export function ThemeToggle({
         applyTheme(next, animate);
         setDark(next);
 
-        // Fallback path (no View Transitions): clear the temp class after CSS duration.
-        if (animate && !document.startViewTransition) {
+        if (animate) {
           clearTransitionRef.current = window.setTimeout(() => {
             document.documentElement.classList.remove("theme-transition");
             clearTransitionRef.current = null;

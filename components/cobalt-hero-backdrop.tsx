@@ -1,11 +1,10 @@
-"use client";
-
 import { HeroShader } from "@/components/hero-shader";
 
 /**
  * Viewport-tall hero atmosphere shared by home and contact.
- * Lives in the (cobalt) layout so WebGPU/CSS orbs persist across those routes.
- * Sibling sections use pointer-events-none so ripples still receive the cursor.
+ * Lives in the (cobalt) layout so CSS frost persists across those routes
+ * (no remount flash on home↔contact). Sibling sections use pointer-events-none
+ * so interactive children still receive the cursor.
  */
 export function CobaltHeroBackdrop() {
   return (
