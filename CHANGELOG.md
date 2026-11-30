@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.0.5](https://github.com/jerrykhh/profile/compare/v4.0.4...v4.0.5) (2026-11-30)
+
+
+### Bug Fixes
+
+* **hero:** keep CSS frost to stop tab-switch background flash ([#41](https://github.com/jerrykhh/profile/issues/41)) ([12ca1f4](https://github.com/jerrykhh/profile/commit/12ca1f476cc2a75de83279303abb63542040c43e))
+
 ## [4.0.4](https://github.com/jerrykhh/profile/compare/v4.0.3...v4.0.4) (2026-11-17)
 
 
