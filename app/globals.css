@@ -246,8 +246,8 @@
  * 1) Registered tokens interpolate on <html> (body/surfaces using vars).
  * 2) Soft color/opacity transitions on descendants cover hardcoded dark: utilities
  *    without a permanent * { transition } (avoids fighting hover/focus motion).
- * 3) When View Transitions API is used by ThemeToggle, root crossfade below
- *    covers glass gradients + frost that tokens cannot interpolate.
+ * 3) Hero frost orbs use their own opacity crossfade; avoid document
+ *    startViewTransition (old+new mid-blend washes the hero toward white).
  */
 html.theme-transition {
   transition:
