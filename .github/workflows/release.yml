@@ -1,10 +1,11 @@
 # Requires repo Actions secrets (set by Jerry; values are not in git):
 #   CLOUDFLARE_API_TOKEN  — API token with Workers edit (e.g. "Edit Cloudflare Workers")
-#   CLOUDFLARE_ACCOUNT_ID — Cloudflare account ID for worker jerrykhh-profile
-# Optional: create a GitHub Environment named `production` (main release deploys).
+#   CLOUDFLARE_ACCOUNT_ID — Cloudflare account ID for the profile Workers
+# Optional: create GitHub Environments named `production` (main) and `development`.
 #
-# Production Worker `jerrykhh-profile` (owner.bytesio.net) deploys from main only,
-# and only when release-please creates a GitHub release. development never deploys.
+# Deploys (never blocked):
+#   development branch → Worker jerrykhh-profile-development (--env development)
+#   main + release     → Worker jerrykhh-profile (owner.bytesio.net)
 on:
   push:
     branches:
@@ -39,33 +40,23 @@ jobs:
           manifest-file: .release-please-manifest.json
           target-branch: ${{ github.ref_name }}
 
-  # development: typecheck + vitest only — never deploy to owner.bytesio.net
-  verify:
-    if: github.ref == 'refs/heads/development'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-
   deploy:
     needs: release-please
-    # main only: deploy production Worker when release-please created a GitHub release
+    # development: release-please skipped → deploy staging Worker
+    # main: deploy production Worker only when release-please created a GitHub release
     if: >-
-      github.ref == 'refs/heads/main' &&
-      needs.release-please.result == 'success' &&
-      needs.release-please.outputs.release_created == 'true'
+      always() &&
+      (
+        (github.ref == 'refs/heads/development' &&
+         needs.release-please.result == 'skipped') ||
+        (github.ref == 'refs/heads/main' &&
+         needs.release-please.result == 'success' &&
+         needs.release-please.outputs.release_created == 'true')
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    environment: production
+    environment: ${{ github.ref_name == 'main' && 'production' || 'development' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -85,5 +76,5 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           packageManager: npm
-          preCommands: npm run deploy
+          preCommands: ${{ github.ref_name == 'main' && 'npm run deploy:production' || 'npm run deploy:development' }}
           command: whoami
