@@ -31,11 +31,18 @@ npm run start   # local Worker preview
 npm run deploy  # vinext-cloudflare deploy
 ```
 
-Worker name: `jerrykhh-profile` (see `cloudflare.config.ts`).
+Worker name: `jerrykhh-profile` (see `cloudflare.config.ts`). Custom domain: `owner.bytesio.net`.
+
+### GitHub Actions (`.github/workflows/release.yml`)
+
+| Branch | What runs |
+| --- | --- |
+| `main` | release-please; **deploy** to `jerrykhh-profile` only when a GitHub release is created |
+| `development` | typecheck + vitest only — **never** deploys the production Worker |
 
 ### GitHub Actions secrets
 
-CI (`.github/workflows/release.yml`) deploys with `npm run deploy`. Set these repository secrets (Settings → Secrets and variables → Actions):
+Set these repository secrets (Settings → Secrets and variables → Actions):
 
 | Secret | Purpose |
 | --- | --- |
