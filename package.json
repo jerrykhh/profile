@@ -52,6 +52,8 @@
     "build": "vite build",
     "start": "vite preview",
     "deploy": "vinext-cloudflare deploy",
+    "deploy:development": "vinext-cloudflare deploy --env development",
+    "deploy:production": "vinext-cloudflare deploy --env production",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
